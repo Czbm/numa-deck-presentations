@@ -752,6 +752,51 @@ def get_image_display_options(md_text, image_start):
     }, (match.start(), match.end())
 
 
+def format_image_display_directive(options=None):
+    """Build a canonical NUMA image display directive (frameless by default)."""
+    opts = {
+        "width": "auto",
+        "align": "center",
+        "spacing": "normal",
+        "orientation": "0",
+        "color": "color",
+        "frame": "none",
+    }
+    if isinstance(options, dict):
+        opts.update(options)
+    return (
+        "<!-- numa-image: "
+        f"width={opts['width']}, align={opts['align']}, "
+        f"spacing={opts['spacing']}, orientation={opts['orientation']}, "
+        f"color={opts['color']}, frame={opts['frame']} -->"
+    )
+
+
+def set_all_images_frame(md_text, frame="none"):
+    """Apply a frame option (default 'none') to every Markdown image in md_text."""
+    text = md_text or ""
+    frame_val = (frame or "none").lower()
+    if frame_val not in ("none", "plain", "shadow"):
+        frame_val = "none"
+    images = list(_iter_markdown_image_links(text))
+    if not images:
+        return text, 0
+
+    updated = text
+    for start, _end, _alt, _target in reversed(images):
+        options, directive_range = get_image_display_options(updated, start)
+        options["frame"] = frame_val
+        directive = format_image_display_directive(options)
+        if directive_range:
+            d_start, d_end = directive_range
+            updated = updated[:d_start] + directive + updated[d_end:]
+        else:
+            needs_leading_nl = start > 0 and updated[start - 1] != "\n"
+            prefix = "\n" if needs_leading_nl else ""
+            updated = updated[:start] + f"{prefix}{directive}\n" + updated[start:]
+    return updated, len(images)
+
+
 def _apply_image_display_options(html_text):
     """Turn a NUMA image directive plus Markdown image into a styled figure."""
     pattern = re.compile(

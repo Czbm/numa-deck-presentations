@@ -3,7 +3,7 @@
 import unittest
 from html.parser import HTMLParser
 
-from parser import parse_markdown_to_html
+from parser import parse_markdown_to_html, set_all_images_frame
 
 
 class ImageMarkup(HTMLParser):
@@ -52,6 +52,23 @@ class ImageDisplayTests(unittest.TestCase):
         )
         self.assertIn('numa-image-frame-none', output)
         self.assertEqual(ImageMarkup(output).images, 1)
+
+    def test_set_all_images_frame_none(self):
+        source = (
+            'Intro.\n\n'
+            '![Primera](img1.png)\n\n'
+            '<!-- numa-image: width=60%, align=left, spacing=compact, orientation=90, color=grayscale, frame=shadow -->\n'
+            '![Segunda](img2.png)\n'
+        )
+        updated, count = set_all_images_frame(source, frame='none')
+        self.assertEqual(count, 2)
+        self.assertEqual(updated.count('frame=none -->'), 2)
+        self.assertIn('width=60%, align=left, spacing=compact, orientation=90, color=grayscale, frame=none -->', updated)
+        output = parse_markdown_to_html(updated, mode='paper')
+        markup = ImageMarkup(output)
+        self.assertEqual(len(markup.figures), 2)
+        for fig in markup.figures:
+            self.assertIn('numa-image-frame-none', fig['class'])
 
 
 if __name__ == '__main__':

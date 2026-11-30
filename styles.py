@@ -1000,7 +1000,7 @@ blockquote {
 }
 
 .print-page {
-    width: """ + paper_width + ";\n    height: " + paper_height + ";\n    position: relative;\n    background: #FFFFFF;\n    color: #111827;\n    padding: 0.55in 0.6in 0.65in;\n    box-shadow: 0 2px 12px rgba(15, 23, 42, 0.24);\n    overflow: hidden;\n}\n\n.print-page-content {\n    height: calc(100% - 0.5in);\n    overflow: hidden;\n    font-size: calc(var(--font-size) * 0.72);\n    line-height: 1.55;\n}\n\n.print-page-header {\n    height: 0.24in;\n    margin-bottom: 0.14in;\n    padding-bottom: 0.04in;\n    border-bottom: 1px solid #9CA3AF;\n    font-family: 'Inter', sans-serif;\n    font-size: 9pt;\n    font-weight: 700;\n    color: #374151;\n    white-space: nowrap;\n    overflow: hidden;\n    text-overflow: ellipsis;\n}\n\n.print-page-number {\n    position: absolute;\n    right: 0.35in;\n    bottom: 0.22in;\n    font-family: 'Inter', sans-serif;\n    font-size: 9pt;\n    color: #4B5563;\n}\n\n.print-page h1, .print-page h2, .print-page h3, .print-page h4, .print-page h5, .print-page h6 {\n    color: #111827;\n}\n\n.print-page img {\n    max-width: 100%;\n    height: auto;\n    display: block;\n    margin: 0.2in auto;\n}\n\n.print-page table {\n    width: 100%;\n    border-collapse: collapse;\n    font-size: 0.9em;\n}\n\n.print-page th, .print-page td {\n    border: 1px solid #9CA3AF;\n    padding: 6px 8px;\n}\n""" if is_paper_mode else ""}
+    width: """ + paper_width + ";\n    height: " + paper_height + ";\n    position: relative;\n    background: #FFFFFF;\n    color: #111827;\n    padding: 0.55in 0.6in 0.65in;\n    box-shadow: 0 2px 12px rgba(15, 23, 42, 0.24);\n    overflow: hidden;\n}\n\n.print-page-content {\n    height: calc(100% - 0.5in);\n    overflow: hidden;\n    font-size: calc(var(--font-size) * 0.72);\n    line-height: 1.55;\n}\n\n.print-page-header {\n    height: 0.24in;\n    margin-bottom: 0.14in;\n    padding-bottom: 0.04in;\n    border-bottom: 1px solid #9CA3AF;\n    font-family: 'Inter', sans-serif;\n    font-size: 9pt;\n    font-weight: 700;\n    color: #374151;\n    white-space: nowrap;\n    overflow: hidden;\n    text-overflow: ellipsis;\n}\n\n.print-page-number {\n    position: absolute;\n    right: 0.35in;\n    bottom: 0.22in;\n    font-family: 'Inter', sans-serif;\n    font-size: 9pt;\n    color: #4B5563;\n}\n\n.print-page h1, .print-page h2, .print-page h3, .print-page h4, .print-page h5, .print-page h6 {\n    color: #111827;\n}\n\n.print-page img {\n    max-width: 100%;\n    height: auto;\n    display: block;\n    margin: 0.2in auto;\n}\n\n.print-page table {\n    width: 100%;\n    border-collapse: collapse;\n    font-size: 0.9em;\n}\n\n.print-page th, .print-page td {\n    border: 1px solid #9CA3AF;\n    padding: 6px 8px;\n}\n\nhtml.numa-paper-virtualized .print-page {\n    content-visibility: auto;\n    contain: layout style paint;\n    contain-intrinsic-width: """ + paper_width + ";\n    contain-intrinsic-height: " + paper_height + ";\n}\n\n@media print {\n    html.numa-paper-virtualized .print-page {\n        content-visibility: visible !important;\n        contain: none !important;\n    }\n}\n""" if is_paper_mode else ""}
 
 {"""
 /* Printed paper export: one configured sheet per PDF page. */
@@ -1223,6 +1223,13 @@ img {{
     box-shadow: 0 4px 0 var(--shadow);
     object-fit: contain;
     cursor: zoom-in;
+}}
+
+/* Printed paper mode defaults to frameless images unless a numa-image frame is explicitly set. */
+.print-page img {{
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
 }}
 
 .image-zoom-overlay {{
@@ -1995,6 +2002,9 @@ hr, .slide-divider {{
                 footerLeft.remove();
             }}
         }});
+        if (!{str(bool(pdf_export)).lower()} && pages.length >= 8) {{
+            document.documentElement.classList.add('numa-paper-virtualized');
+        }}
     }}
     let clockConfig = {{
         visible: {str(clock_visible).lower()},

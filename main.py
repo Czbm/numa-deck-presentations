@@ -44,11 +44,13 @@ from parser import (
     find_broken_local_image_links,
     find_broken_internal_slide_links,
     find_broken_slide_id_links,
+    format_image_display_directive,
     get_slide_metadata,
     get_image_display_options,
     replace_internal_slide_link,
     replace_slide_id_link,
     repair_broken_local_image_links,
+    set_all_images_frame,
     set_slide_sync_id,
 )
 from mobile_link import MobileLinkServer
@@ -914,6 +916,13 @@ class NumaDeckWindow(QMainWindow):
         self.slide_state_timer.setInterval(1000)
         self.slide_state_timer.timeout.connect(self._capture_current_slide_preference)
         self.slide_state_timer.start()
+
+        # Debounced live preview refresh so large documents (hundreds of pages)
+        # do not rebuild the entire WebEngine DOM on every single keystroke.
+        self._live_preview_timer = QTimer(self)
+        self._live_preview_timer.setSingleShot(True)
+        self._live_preview_timer.timeout.connect(self._flush_debounced_preview_update)
+        self._pending_outline_rebuild = False
 
         self.autosave_timer = QTimer(self)
         self.autosave_timer.setInterval(5 * 60 * 1000)
@@ -3221,6 +3230,10 @@ class NumaDeckWindow(QMainWindow):
             button.setToolTip(f"Marco de imagen: {label.lower()}")
             button.clicked.connect(lambda checked=False, item=value: self._update_image_display_option(frame=item))
             layout.addWidget(button)
+        all_frameless_btn = QPushButton("Todas sin marco", container)
+        all_frameless_btn.setToolTip("Configurar todas las imagenes del documento sin marco en un solo clic")
+        all_frameless_btn.clicked.connect(self._set_all_images_frameless)
+        layout.addWidget(all_frameless_btn)
         return container
 
     def _create_md_toolbar(self):
@@ -3546,6 +3559,35 @@ class NumaDeckWindow(QMainWindow):
         self._last_active_markdown_editor = editor
         self._log_operation("editar_imagen", **updates)
         self.statusBar().showMessage("Configuracion de imagen aplicada.", 1800)
+
+    def _set_all_images_frameless(self):
+        """Set frame=none on every Markdown image in the active editor in one click."""
+        editor = self._active_markdown_editor()
+        source = editor.toPlainText()
+        updated, count = set_all_images_frame(source, frame="none")
+        if count == 0:
+            self.statusBar().showMessage("No se encontraron imagenes Markdown en el documento.", 3000)
+            editor.setFocus()
+            return
+        if updated == source:
+            self.statusBar().showMessage(f"Las {count} imagen(es) ya estan configuradas sin marco.", 2500)
+            editor.setFocus()
+            return
+        old_pos = editor.textCursor().position()
+        scroll_val = editor.verticalScrollBar().value()
+        cursor = editor.textCursor()
+        cursor.beginEditBlock()
+        cursor.select(QTextCursor.SelectionType.Document)
+        cursor.insertText(updated)
+        cursor.endEditBlock()
+        new_cursor = editor.textCursor()
+        new_cursor.setPosition(min(old_pos, len(updated)))
+        editor.setTextCursor(new_cursor)
+        editor.verticalScrollBar().setValue(scroll_val)
+        editor.setFocus()
+        self._last_active_markdown_editor = editor
+        self._log_operation("todas_imagenes_sin_marco", count=count)
+        self.statusBar().showMessage(f"{count} imagen(es) configuradas sin marco.", 2500)
 
     def _toggle_markdown_toolbar_visibility(self, checked=None):
         self.md_toolbar_visible = bool(checked) if checked is not None else not self.md_toolbar_visible
@@ -4550,14 +4592,16 @@ class NumaDeckWindow(QMainWindow):
         editor.setFocus()
 
     def _md_insert_image(self):
-        """Insert markdown image placeholder."""
+        """Insert markdown image placeholder configured frameless by default."""
         editor = self._active_markdown_editor()
         cursor = editor.textCursor()
+        directive = format_image_display_directive({"frame": "none"})
+        prefix = "\n" if cursor.positionInBlock() > 0 else ""
         if cursor.hasSelection():
             text = cursor.selectedText()
-            cursor.insertText(f"![{text}](ruta/imagen.png)")
+            cursor.insertText(f"{prefix}{directive}\n![{text}](ruta/imagen.png)")
         else:
-            cursor.insertText("![descripcion](ruta/imagen.png)")
+            cursor.insertText(f"{prefix}{directive}\n![descripcion](ruta/imagen.png)")
         editor.setFocus()
 
     def _configure_image_display(self):
@@ -7930,6 +7974,42 @@ class NumaDeckWindow(QMainWindow):
 
     # ── Status Updates ────────────────────────────────────
 
+    def _live_preview_debounce_ms(self):
+        """Scale live preview debounce with document size and layout cost."""
+        try:
+            doc_len = self.editor.document().characterCount()
+        except Exception:
+            doc_len = 0
+        is_paper = getattr(self.preview, "presentation_mode", "slide") == "paper"
+        if is_paper and doc_len >= 40000:
+            return 750
+        if doc_len >= 80000:
+            return 650
+        if is_paper and doc_len >= 12000:
+            return 380
+        if doc_len >= 15000:
+            return 280
+        return 120
+
+    def _schedule_live_preview_update(self, rebuild_outline=False):
+        if rebuild_outline:
+            self._pending_outline_rebuild = True
+        timer = getattr(self, "_live_preview_timer", None)
+        if timer is None:
+            if self._pending_outline_rebuild and self.nav_mode == "slides":
+                self._pending_outline_rebuild = False
+                self.build_slide_outline()
+            self.update_preview()
+            return
+        timer.start(self._live_preview_debounce_ms())
+
+    def _flush_debounced_preview_update(self):
+        if self._pending_outline_rebuild:
+            self._pending_outline_rebuild = False
+            if self.nav_mode == "slides":
+                self.build_slide_outline()
+        self.update_preview()
+
     def _on_text_changed(self):
         if self._loading_tab:
             return
@@ -7940,14 +8020,12 @@ class NumaDeckWindow(QMainWindow):
                 self.tabs[self.current_tab_index]["teacher_script_content"] = self.teacher_script_content
                 self.tabs[self.current_tab_index]["teacher_modified"] = self.teacher_is_modified
             self._sync_current_tab_from_editor()
-            self.update_preview()
+            self._schedule_live_preview_update(rebuild_outline=False)
             return
         self.is_modified = True
         self._sync_current_tab_from_editor()
         self._update_title()
-        if self.nav_mode == "slides":
-            self.build_slide_outline()
-        self.update_preview()
+        self._schedule_live_preview_update(rebuild_outline=(self.nav_mode == "slides"))
 
     def _on_teacher_editor_text_changed(self):
         if self._loading_tab:
@@ -7958,7 +8036,7 @@ class NumaDeckWindow(QMainWindow):
             self.tabs[self.current_tab_index]["teacher_script_content"] = self.teacher_script_content
             self.tabs[self.current_tab_index]["teacher_modified"] = self.teacher_is_modified
         self._sync_current_tab_from_editor()
-        self.update_preview()
+        self._schedule_live_preview_update(rebuild_outline=False)
 
     def _on_teacher_editor_scroll_to_slide(self, slide_index):
         if self._loading_tab:
@@ -7995,7 +8073,12 @@ class NumaDeckWindow(QMainWindow):
         if self._continuous_preview_sync_scheduled:
             return
         self._continuous_preview_sync_scheduled = True
-        QTimer.singleShot(70, self._apply_continuous_preview_centering)
+        try:
+            doc_len = editor.document().characterCount()
+        except Exception:
+            doc_len = 0
+        delay_ms = 180 if doc_len >= 40000 else 70
+        QTimer.singleShot(delay_ms, self._apply_continuous_preview_centering)
 
     def _apply_continuous_preview_centering(self):
         self._continuous_preview_sync_scheduled = False

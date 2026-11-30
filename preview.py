@@ -1324,6 +1324,7 @@ class PresentationView(QWidget):
             let bestVisible = -1;
             for (let i = 0; i < total; i += 1) {
                 const rect = pages[i].getBoundingClientRect();
+                if (rect.top >= vh && bestVisible > 0) break;
                 const visible = Math.max(0, Math.min(rect.bottom, vh) - Math.max(rect.top, 0));
                 if (visible > bestVisible) {
                     bestVisible = visible;
@@ -1380,6 +1381,7 @@ class PresentationView(QWidget):
                 let bestVisible = -1;
                 for (let i = 0; i < total; i += 1) {{
                     const rect = pages[i].getBoundingClientRect();
+                    if (rect.top >= vh && bestVisible > 0) break;
                     const visible = Math.max(0, Math.min(rect.bottom, vh) - Math.max(rect.top, 0));
                     if (visible > bestVisible) {{
                         bestVisible = visible;

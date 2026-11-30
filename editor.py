@@ -659,7 +659,12 @@ class MarkdownEditor(QPlainTextEdit):
 
         cursor = self.textCursor()
         img_name = os.path.splitext(os.path.basename(file_path))[0]
-        markdown_code = f"![{img_name}]({target_path})"
+        directive = (
+            "<!-- numa-image: width=auto, align=center, spacing=normal, "
+            "orientation=0, color=color, frame=none -->"
+        )
+        prefix = "\n" if cursor.positionInBlock() > 0 else ""
+        markdown_code = f"{prefix}{directive}\n![{img_name}]({target_path})"
         cursor.insertText(markdown_code)
         self.image_dropped.emit(target_path)
 
