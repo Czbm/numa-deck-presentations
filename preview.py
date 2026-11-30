@@ -17,7 +17,12 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from styles import get_html_template
-from parser import parse_markdown_to_html
+from parser import (
+    DOCUMENT_ALIGNMENT_PATTERN,
+    _split_slide_sections,
+    parse_markdown_to_html,
+    render_single_paper_section,
+)
 
 
 LOGGER = logging.getLogger("numa.preview")
@@ -139,6 +144,8 @@ class PresentationView(QWidget):
         self._pending_scroll_query = None
         self._pending_paper_position = None
         self._last_paper_position = {"page": 0, "offset": 0.0}
+        self._last_paper_sections = None
+        self._last_paper_state_sig = None
         self._pending_render_zoom_factor = 1.0
         self._content_generation = 0
         self._pdf_document_render = False
@@ -301,11 +308,97 @@ class PresentationView(QWidget):
             Qt.FocusPolicy.ClickFocus if self.interaction_enabled else Qt.FocusPolicy.NoFocus
         )
 
+    def _paper_state_signature(self, md_text, is_dark=None, base_path=None):
+        align_match = DOCUMENT_ALIGNMENT_PATTERN.search(md_text or "")
+        doc_align = align_match.group(1).lower() if align_match else None
+        return (
+            self.font_size,
+            self.is_dark if is_dark is None else is_dark,
+            self.borderless,
+            base_path or self.content_base_path,
+            self.paper_size,
+            self.paper_orientation,
+            self.paper_title,
+            self.paper_subtitle,
+            self.paper_header_mode,
+            self.paper_footer_mode,
+            self.paper_custom_header,
+            self.paper_header_right_mode,
+            self.paper_header_right_text,
+            self.paper_footer_left_mode,
+            self.paper_footer_left_text,
+            self.paper_font_scale,
+            doc_align,
+        )
+
     def set_content(self, md_text, is_dark=None, pdf_export=False, base_path=None, pdf_mode="slides"):
         """Rebuild content while retaining the visible paper page when possible."""
         self._content_generation += 1
         generation = self._content_generation
         if not pdf_export and self.presentation_mode == "paper" and self._loaded:
+            # Fast incremental path: when editing a single section of a large paper
+            # document without changing layout/header settings, update only that
+            # section in the live DOM instead of rebuilding all 100+ pages.
+            current_sig = self._paper_state_signature(md_text, is_dark=is_dark, base_path=base_path)
+            if (
+                self._last_paper_state_sig == current_sig
+                and self._last_paper_sections is not None
+                and len(self._last_paper_sections) >= 4
+            ):
+                new_sections = _split_slide_sections(
+                    DOCUMENT_ALIGNMENT_PATTERN.sub("", md_text or "")
+                )
+                if len(new_sections) == len(self._last_paper_sections):
+                    diff_indices = [
+                        idx
+                        for idx, (old_sec, new_sec) in enumerate(
+                            zip(self._last_paper_sections, new_sections)
+                        )
+                        if old_sec != new_sec
+                    ]
+                    if len(diff_indices) == 0:
+                        self.raw_markdown = md_text
+                        return
+                    if len(diff_indices) == 1:
+                        target_idx = diff_indices[0]
+                        section_html = render_single_paper_section(
+                            new_sections[target_idx], pdf_export=False
+                        )
+                        section_html = self._inline_svg_external_images(section_html)
+                        js = (
+                            "(function() {"
+                            " if (typeof window.numaUpdatePaperSection !== 'function') return JSON.stringify({ok:false});"
+                            f" return window.numaUpdatePaperSection({target_idx}, {json.dumps(section_html)});"
+                            "})();"
+                        )
+
+                        def after_incremental(result):
+                            if generation != self._content_generation:
+                                return
+                            try:
+                                payload = json.loads(result) if isinstance(result, str) else {}
+                            except (TypeError, ValueError, json.JSONDecodeError):
+                                payload = {}
+                            if payload.get("ok"):
+                                self.raw_markdown = md_text
+                                self._last_paper_sections = new_sections
+                                total_pages = int(payload.get("total", 0) or 0)
+                                if total_pages > 0:
+                                    self.get_paper_page_state()
+                                return
+                            # Fallback to full rebuild if section nodes were missing.
+                            self._last_paper_sections = None
+                            self.set_content(
+                                md_text,
+                                is_dark=is_dark,
+                                pdf_export=pdf_export,
+                                base_path=base_path,
+                                pdf_mode=pdf_mode,
+                            )
+
+                        self.web_view.page().runJavaScript(js, after_incremental)
+                        return
+
             # Paper mode uses QWebEngine's native zoom.  Capture the factor
             # currently visible before replacing the document; the model value
             # can lag behind it while a previous page is still loading.
@@ -404,6 +497,16 @@ class PresentationView(QWidget):
         )
         parsed_html = parse_markdown_to_html(md_text, mode=render_mode, pdf_export=pdf_export)
         parsed_html = self._inline_svg_external_images(parsed_html)
+        if not pdf_export and render_mode == "paper":
+            self._last_paper_sections = _split_slide_sections(
+                DOCUMENT_ALIGNMENT_PATTERN.sub("", md_text or "")
+            )
+            self._last_paper_state_sig = self._paper_state_signature(
+                md_text, is_dark=is_dark, base_path=base_path
+            )
+        elif not pdf_export:
+            self._last_paper_sections = None
+            self._last_paper_state_sig = None
         full_html = get_html_template(
             content_html=parsed_html,
             style_mode=render_mode,
@@ -885,13 +988,19 @@ class PresentationView(QWidget):
                 '.print-page[data-source-slide-index="' + index + '"]'
             ));
             if (!pages.length) return false;
-            const center = function(element) {{
+            const center = function(element, pageEl) {{
                 const rect = element.getBoundingClientRect();
                 const root = document.scrollingElement || document.documentElement || document.body;
                 const top = (root.scrollTop || window.scrollY) + rect.top -
                     (root.clientHeight / 2) + (rect.height / 2);
                 window.scrollTo({{top: Math.max(0, top), behavior: 'auto'}});
-                return true;
+                const allPages = Array.from(document.querySelectorAll('.print-page'));
+                const pageIdx = pageEl ? allPages.indexOf(pageEl) : -1;
+                if (pageIdx >= 0) {{
+                    window.__numaPaperPageIndex = pageIdx;
+                    window.__numaPaperScrollY = window.scrollY || document.documentElement.scrollTop || Math.max(0, top);
+                }}
+                return JSON.stringify({{ found: true, page: pageIdx, total: allPages.length }});
             }};
             const targetText = normalize(query);
             if (targetText) {{
@@ -903,18 +1012,33 @@ class PresentationView(QWidget):
                         if (!parent || parent.closest('script, style')) continue;
                         const block = parent.closest('p, li, h1, h2, h3, h4, h5, h6, blockquote, td, th, pre');
                         if (block && normalize(block.textContent).includes(targetText)) {{
-                            return center(block);
+                            return center(block, page);
                         }}
                     }}
                 }}
             }}
-            return center(pages[0]);
+            return center(pages[0], pages[0]);
         }})();
         """
-        if callback:
-            self.web_view.page().runJavaScript(js, lambda result: callback(bool(result)))
-        else:
-            self.web_view.page().runJavaScript(js)
+        def handle_result(result):
+            found = False
+            if isinstance(result, str):
+                try:
+                    data = json.loads(result)
+                    found = bool(data.get("found"))
+                    total = int(data.get("total", 0) or 0)
+                    page = int(data.get("page", -1))
+                    if total > 0 and page >= 0:
+                        self._last_paper_position = {"page": page, "offset": 0.0}
+                        self.paper_page_changed.emit(page, total)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    found = bool(result)
+            else:
+                found = bool(result)
+            if callback:
+                callback(found)
+
+        self.web_view.page().runJavaScript(js, handle_result)
 
     def center_on_line_position(self, line_number, total_lines):
         """Use source-line progress as a reliable continuous-preview fallback."""

@@ -324,6 +324,55 @@ def replace_internal_slide_link(md_text, scheme, old_target, new_id):
     )
 
 
+def _add_async_image_decoding(html_text):
+    """Hint Chromium to decode preview images asynchronously off the main thread."""
+    if not html_text or "<img" not in html_text:
+        return html_text
+    return re.sub(
+        r'<img(?![^>]*\bdecoding=)\b',
+        '<img decoding="async"',
+        html_text,
+        flags=re.IGNORECASE,
+    )
+
+
+def render_single_paper_section(section_md, pdf_export=False):
+    """Render a single Markdown section to inner HTML for incremental paper updates."""
+    text = section_md or ""
+    text = DOCUMENT_ALIGNMENT_PATTERN.sub("", text)
+    text, math_tokens = _protect_math_expressions(text)
+    text = _normalize_local_image_links(text)
+    text = _normalize_local_file_links(text)
+    if pdf_export:
+        text = _prepare_internal_links_for_pdf(text)
+    md_parser = markdown.Markdown(
+        extensions=[
+            'markdown.extensions.fenced_code',
+            'markdown.extensions.codehilite',
+            'markdown.extensions.tables',
+            'markdown.extensions.nl2br',
+            'markdown.extensions.sane_lists',
+            'markdown.extensions.toc',
+            'markdown.extensions.smarty',
+            'pymdownx.superfences',
+            'pymdownx.betterem',
+            'pymdownx.tasklist',
+        ],
+        extension_configs={
+            'markdown.extensions.codehilite': {
+                'css_class': 'code-highlight',
+                'linenums': False,
+            },
+        },
+    )
+    html_content = _restore_math_expressions(md_parser.convert(text), math_tokens)
+    html_content = _render_reference_blocks_as_text(html_content)
+    html_content = _apply_image_display_options(html_content)
+    if not pdf_export:
+        html_content = _add_async_image_decoding(html_content)
+    return html_content
+
+
 def parse_markdown_to_html(md_text, mode="slide", pdf_export=False):
     """
     Parses Markdown text into HTML.
@@ -406,6 +455,8 @@ def parse_markdown_to_html(md_text, mode="slide", pdf_export=False):
             html_content = _restore_math_expressions(md_parser.convert(section), math_tokens)
             html_content = _render_reference_blocks_as_text(html_content)
             html_content = _apply_image_display_options(html_content)
+            if not pdf_export:
+                html_content = _add_async_image_decoding(html_content)
             md_parser.reset()
             pages.append(html_content)
         return _wrap_paper_pages(pages, document_alignment)

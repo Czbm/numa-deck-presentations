@@ -1609,9 +1609,11 @@ hr, .slide-divider {{
 
 <script>
 (function() {{
-    function renderNumaMath() {{
+    function renderNumaMath(root) {{
         if (!window.renderMathInElement) return;
-        window.renderMathInElement(document.getElementById('presentation-container'), {{
+        const target = root || document.getElementById('presentation-container');
+        if (!target) return;
+        window.renderMathInElement(target, {{
             delimiters: [
                 {{left: '$$', right: '$$', display: true}},
                 {{left: '\\\\[', right: '\\\\]', display: true}},
@@ -1625,23 +1627,23 @@ hr, .slide-divider {{
     }}
 
     if (document.readyState === 'loading') {{
-        document.addEventListener('DOMContentLoaded', renderNumaMath, {{once: true}});
+        document.addEventListener('DOMContentLoaded', function() {{ renderNumaMath(); }}, {{once: true}});
     }} else {{
         renderNumaMath();
     }}
 
     // Tree / connector diagrams (box-drawing characters) need a seamless
     // monospace layout: natural line height, no wrapping, aligned glyphs.
-    function markNumaTreeBlocks() {{
+    function markNumaTreeBlocks(root) {{
         const boxChars = /[\u2500-\u257F]/;
-        document.querySelectorAll('pre').forEach(function(pre) {{
+        (root || document).querySelectorAll('pre').forEach(function(pre) {{
             if (boxChars.test(pre.textContent || '')) {{
                 pre.classList.add('numa-tree');
             }}
         }});
     }}
     if (document.readyState === 'loading') {{
-        document.addEventListener('DOMContentLoaded', markNumaTreeBlocks, {{once: true}});
+        document.addEventListener('DOMContentLoaded', function() {{ markNumaTreeBlocks(); }}, {{once: true}});
     }} else {{
         markNumaTreeBlocks();
     }}
@@ -1763,43 +1765,32 @@ hr, .slide-divider {{
         }});
     }}
 
-    function paginatePaperPages() {{
-        if (!paperMode || document.documentElement.dataset.numaPaperPaginated) return;
-        fitPaperCodeBlocks();
-        fitPaperMathBlocks();
-        document.documentElement.dataset.numaPaperPaginated = 'true';
-        const sourcePages = Array.from(document.querySelectorAll('.print-page'));
-        const hasPaperHeader = !!(
-            paperHeaderText() || paperTextFor(paperConfig.headerRightMode, paperConfig.headerRightText)
-        );
-        sourcePages.forEach(function(page) {{
-            page.classList.toggle('has-print-header', hasPaperHeader);
-        }});
-        sourcePages.forEach(function(sourcePage) {{
-            const sourceContent = sourcePage.querySelector('.print-page-content');
-            if (!sourceContent) return;
-            const blocks = Array.from(sourceContent.children);
-            if (!blocks.length) return;
-            blocks.forEach(function(block) {{ block.remove(); }});
-            let currentPage = sourcePage;
-            let currentContent = sourceContent;
-            const createPage = function() {{
-                const page = sourcePage.cloneNode(false);
-                page.dataset.generated = 'true';
-                if (sourcePage.dataset.slideIndex) {{
-                    page.dataset.sourceSlideIndex = sourcePage.dataset.slideIndex;
-                }}
-                page.removeAttribute('data-slide-index');
-                const content = document.createElement('div');
-                content.className = 'print-page-content';
-                const footer = document.createElement('div');
-                footer.className = 'print-page-number';
-                page.appendChild(content);
-                page.appendChild(footer);
-                currentPage.parentNode.insertBefore(page, currentPage.nextSibling);
-                return [page, content];
-            }};
-            blocks.forEach(function(block) {{
+    function paginateSinglePaperSection(sourcePage, hasPaperHeader) {{
+        sourcePage.classList.toggle('has-print-header', hasPaperHeader);
+        const sourceContent = sourcePage.querySelector('.print-page-content');
+        if (!sourceContent) return;
+        const blocks = Array.from(sourceContent.children);
+        if (!blocks.length) return;
+        blocks.forEach(function(block) {{ block.remove(); }});
+        let currentPage = sourcePage;
+        let currentContent = sourceContent;
+        const createPage = function() {{
+            const page = sourcePage.cloneNode(false);
+            page.dataset.generated = 'true';
+            if (sourcePage.dataset.slideIndex) {{
+                page.dataset.sourceSlideIndex = sourcePage.dataset.slideIndex;
+            }}
+            page.removeAttribute('data-slide-index');
+            const content = document.createElement('div');
+            content.className = 'print-page-content';
+            const footer = document.createElement('div');
+            footer.className = 'print-page-number';
+            page.appendChild(content);
+            page.appendChild(footer);
+            currentPage.parentNode.insertBefore(page, currentPage.nextSibling);
+            return [page, content];
+        }};
+        blocks.forEach(function(block) {{
                 if (block.matches('table')) {{
                     const rows = Array.from(block.querySelectorAll(':scope > tbody > tr, :scope > tr'));
                     let table, body;
@@ -1942,9 +1933,11 @@ hr, .slide-divider {{
                 const next = createPage();
                 currentPage = next[0];
                 currentContent = next[1];
-                currentContent.appendChild(block);
-            }});
+            currentContent.appendChild(block);
         }});
+    }}
+
+    function refreshPaperHeadersAndFooters() {{
         Array.from(document.querySelectorAll('.print-page')).forEach(function(page) {{
             const content = page.querySelector('.print-page-content');
             if (!content) return;
@@ -1953,10 +1946,12 @@ hr, .slide-divider {{
             if (!hasText && !hasMedia) page.remove();
         }});
         const pages = Array.from(document.querySelectorAll('.print-page'));
+        const headerText = paperHeaderText();
+        const rightText = paperTextFor(paperConfig.headerRightMode, paperConfig.headerRightText);
+        const leftText = paperTextFor(paperConfig.footerLeftMode, paperConfig.footerLeftText);
+        const total = pages.length;
         pages.forEach(function(page, index) {{
             let header = page.querySelector('.print-page-header');
-            const headerText = paperHeaderText();
-            const rightText = paperTextFor(paperConfig.headerRightMode, paperConfig.headerRightText);
             if (headerText || rightText) {{
                 if (!header) {{
                     header = document.createElement('div');
@@ -1984,8 +1979,7 @@ hr, .slide-divider {{
                 header.remove();
             }}
             const footer = page.querySelector('.print-page-number');
-            if (footer) footer.textContent = paperFooterText(index + 1, pages.length);
-            const leftText = paperTextFor(paperConfig.footerLeftMode, paperConfig.footerLeftText);
+            if (footer) footer.textContent = paperFooterText(index + 1, total);
             let footerLeft = page.querySelector('.print-page-footer-left');
             if (leftText) {{
                 if (!footerLeft) {{
@@ -2002,10 +1996,69 @@ hr, .slide-divider {{
                 footerLeft.remove();
             }}
         }});
-        if (!{str(bool(pdf_export)).lower()} && pages.length >= 8) {{
+        if (!{str(bool(pdf_export)).lower()} && total >= 8) {{
             document.documentElement.classList.add('numa-paper-virtualized');
         }}
+        return total;
     }}
+
+    function paginatePaperPages() {{
+        if (!paperMode || document.documentElement.dataset.numaPaperPaginated) return;
+        fitPaperCodeBlocks();
+        fitPaperMathBlocks();
+        document.documentElement.dataset.numaPaperPaginated = 'true';
+        const sourcePages = Array.from(document.querySelectorAll('.print-page'));
+        const hasPaperHeader = !!(
+            paperHeaderText() || paperTextFor(paperConfig.headerRightMode, paperConfig.headerRightText)
+        );
+        sourcePages.forEach(function(sourcePage) {{
+            paginateSinglePaperSection(sourcePage, hasPaperHeader);
+        }});
+        refreshPaperHeadersAndFooters();
+    }}
+
+    window.numaUpdatePaperSection = function(sectionIndex, sectionHtml) {{
+        if (!paperMode || !document.documentElement.dataset.numaPaperPaginated) {{
+            return JSON.stringify({{ ok: false }});
+        }}
+        const selector = '.print-page[data-slide-index="' + sectionIndex + '"], .print-page[data-source-slide-index="' + sectionIndex + '"]';
+        const existing = Array.from(document.querySelectorAll(selector));
+        if (!existing.length) {{
+            return JSON.stringify({{ ok: false }});
+        }}
+        const first = existing[0];
+        const parent = first.parentNode;
+        if (!parent) return JSON.stringify({{ ok: false }});
+        const prevScroll = window.scrollY || document.documentElement.scrollTop || 0;
+        document.documentElement.classList.remove('numa-paper-virtualized');
+
+        const fresh = document.createElement('section');
+        fresh.className = 'print-page';
+        fresh.setAttribute('data-slide-index', String(sectionIndex));
+        const content = document.createElement('div');
+        content.className = 'print-page-content';
+        content.innerHTML = sectionHtml;
+        const footer = document.createElement('div');
+        footer.className = 'print-page-number';
+        fresh.appendChild(content);
+        fresh.appendChild(footer);
+
+        parent.insertBefore(fresh, first);
+        existing.forEach(function(node) {{ node.remove(); }});
+
+        renderNumaMath(fresh);
+        markNumaTreeBlocks(fresh);
+
+        const hasPaperHeader = !!(
+            paperHeaderText() || paperTextFor(paperConfig.headerRightMode, paperConfig.headerRightText)
+        );
+        fitPaperCodeBlocks();
+        fitPaperMathBlocks();
+        paginateSinglePaperSection(fresh, hasPaperHeader);
+        const total = refreshPaperHeadersAndFooters();
+        window.scrollTo(0, prevScroll);
+        return JSON.stringify({{ ok: true, total: total }});
+    }};
     let clockConfig = {{
         visible: {str(clock_visible).lower()},
         mode: '{clock_mode}',

@@ -1,8 +1,9 @@
+import bisect
 import os
 import re
 import shutil
 import tempfile
-from PySide6.QtCore import Qt, QMimeData, QUrl, Signal, QRegularExpression
+from PySide6.QtCore import Qt, QMimeData, QUrl, Signal, QRegularExpression, QTimer
 from PySide6.QtWidgets import (
     QWidget, QPlainTextEdit, QDialog, QVBoxLayout, QHBoxLayout,
     QLabel, QRadioButton, QPushButton, QButtonGroup, QCheckBox,
@@ -366,6 +367,14 @@ class MarkdownEditor(QPlainTextEdit):
         # Syntax highlighter
         self.highlighter = MarkdownHighlighter(self.document(), is_dark=is_dark)
 
+        # Cached slide-boundary line numbers and debounced word count for large docs
+        self._slide_break_lines = None
+        self._last_emitted_slide = None
+        self._last_block_count = 0
+        self._word_count_timer = QTimer(self)
+        self._word_count_timer.setSingleShot(True)
+        self._word_count_timer.timeout.connect(self._emit_word_count)
+
         # Line numbers
         self._line_number_area = LineNumberArea(self)
         self.blockCountChanged.connect(self._update_line_number_area_width)
@@ -373,13 +382,13 @@ class MarkdownEditor(QPlainTextEdit):
         self.cursorPositionChanged.connect(self._highlight_current_line)
         self.cursorPositionChanged.connect(self._emit_cursor_position)
         self.cursorPositionChanged.connect(self._emit_slide_for_cursor)
-        self.textChanged.connect(self._emit_word_count)
-        self.textChanged.connect(self._hide_internal_metadata_blocks)
+        self.textChanged.connect(self._on_document_text_changed)
         self._update_line_number_area_width(0)
 
         # Initial state
         self._highlight_current_line()
         self._hide_internal_metadata_blocks()
+        self._last_block_count = self.blockCount()
 
     def set_document_path(self, path):
         self.document_path = path
@@ -390,11 +399,46 @@ class MarkdownEditor(QPlainTextEdit):
 
     def setPlainText(self, text):
         super().setPlainText(text)
+        self._slide_break_lines = None
+        self._last_emitted_slide = None
         self._hide_internal_metadata_blocks()
+        self._last_block_count = self.blockCount()
+
+    _METADATA_BLOCK_RE = re.compile(
+        r'^\s*<!--\s*numa-(?:slide|sync)-id:\s*[a-zA-Z0-9_-]+\s*-->\s*$'
+    )
+    _METADATA_INLINE_RE = re.compile(r'<!--\s*numa-(?:slide|sync)-id:\s*[^>]*-->')
+
+    def _on_document_text_changed(self):
+        self._slide_break_lines = None
+        current_blocks = self.blockCount()
+        block_delta = abs(current_blocks - self._last_block_count)
+        self._last_block_count = current_blocks
+        # Full scan only on multi-line paste/load; single-line typing checks current block in O(1).
+        if block_delta > 2:
+            self._hide_internal_metadata_blocks()
+        else:
+            self._hide_internal_metadata_for_block(self.textCursor().block())
+        delay = 450 if self.document().characterCount() >= 25000 else 140
+        self._word_count_timer.start(delay)
+
+    def _hide_internal_metadata_for_block(self, block):
+        if not block.isValid():
+            return
+        should_hide = bool(self._METADATA_BLOCK_RE.match(block.text()))
+        if block.isVisible() == should_hide:
+            block.setVisible(not should_hide)
+            try:
+                block.setLineCount(0 if should_hide else 1)
+            except AttributeError:
+                pass
+            self.document().markContentsDirty(block.position(), max(1, block.length()))
+            self._update_line_number_area_width(0)
+            self.viewport().update()
 
     def _hide_internal_metadata_blocks(self):
         """Keep NUMA slide IDs in the file while hiding them from the editor view."""
-        pattern = re.compile(r'^\s*<!--\s*numa-(?:slide|sync)-id:\s*[a-zA-Z0-9_-]+\s*-->\s*$')
+        pattern = self._METADATA_BLOCK_RE
         block = self.document().firstBlock()
         changed = False
         while block.isValid():
@@ -519,36 +563,43 @@ class MarkdownEditor(QPlainTextEdit):
         self.word_count_changed.emit(words)
 
     def _emit_slide_for_cursor(self):
-        """Determine which slide the cursor is on and emit scroll_to_slide."""
-        self.scroll_to_slide.emit(self.current_slide_index())
+        """Emit scroll_to_slide only when the cursor actually enters a different slide."""
+        slide_index = self.current_slide_index()
+        if slide_index == self._last_emitted_slide:
+            return
+        self._last_emitted_slide = slide_index
+        self.scroll_to_slide.emit(slide_index)
+
+    def _ensure_slide_break_cache(self):
+        """Cache the line numbers where each rendered slide transition occurs."""
+        if self._slide_break_lines is not None:
+            return self._slide_break_lines
+        breaks = []
+        has_visible_content = False
+        block = self.document().firstBlock()
+        line_num = 0
+        while block.isValid():
+            raw = block.text()
+            stripped = raw.strip()
+            if stripped == '---':
+                if has_visible_content:
+                    breaks.append(line_num)
+                has_visible_content = False
+            elif stripped and not has_visible_content:
+                if self._METADATA_INLINE_RE.sub('', raw).strip():
+                    has_visible_content = True
+            block = block.next()
+            line_num += 1
+        self._slide_break_lines = breaks
+        return breaks
 
     def current_slide_index(self):
-        """Return the slide index where the text cursor is located."""
-        cursor = self.textCursor()
-        current_block = cursor.blockNumber()  # 0-indexed
-        text = self.toPlainText()
-        lines = text.split('\n')
-
-        # Keep this calculation aligned with parser._split_slide_sections:
-        # empty sections and sections containing only NUMA metadata are not
-        # rendered, so their separators must not advance the preview index.
-        slide_index = 0
-        section_lines = []
-        for i in range(min(current_block, len(lines))):
-            line = lines[i].strip()
-            if line == '---':
-                section = '\n'.join(section_lines)
-                visible = re.sub(
-                    r'<!--\s*numa-(?:slide|sync)-id:\s*[^>]*-->',
-                    '',
-                    section,
-                )
-                if visible.strip():
-                    slide_index += 1
-                section_lines = []
-            else:
-                section_lines.append(lines[i])
-        return slide_index
+        """Return the slide index where the text cursor is located in O(log N)."""
+        current_block = self.textCursor().blockNumber()  # 0-indexed
+        breaks = self._ensure_slide_break_cache()
+        # A separator on line k advances the slide for all lines strictly after k (line > k),
+        # matching the previous `for i in range(current_block)` loop semantics.
+        return bisect.bisect_left(breaks, current_block)
 
     # ── Key Events ────────────────────────────────────────
 

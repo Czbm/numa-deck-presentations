@@ -8004,6 +8004,7 @@ class NumaDeckWindow(QMainWindow):
         timer.start(self._live_preview_debounce_ms())
 
     def _flush_debounced_preview_update(self):
+        self._sync_current_tab_from_editor()
         if self._pending_outline_rebuild:
             self._pending_outline_rebuild = False
             if self.nav_mode == "slides":
@@ -8014,28 +8015,23 @@ class NumaDeckWindow(QMainWindow):
         if self._loading_tab:
             return
         if self.editor_role == "teacher" and not self.split_editor_enabled:
-            self.teacher_script_content = self.editor.toPlainText()
             self.teacher_is_modified = True
             if 0 <= self.current_tab_index < len(self.tabs):
-                self.tabs[self.current_tab_index]["teacher_script_content"] = self.teacher_script_content
-                self.tabs[self.current_tab_index]["teacher_modified"] = self.teacher_is_modified
-            self._sync_current_tab_from_editor()
+                self.tabs[self.current_tab_index]["teacher_modified"] = True
             self._schedule_live_preview_update(rebuild_outline=False)
             return
+        was_modified = self.is_modified
         self.is_modified = True
-        self._sync_current_tab_from_editor()
-        self._update_title()
+        if not was_modified:
+            self._update_title()
         self._schedule_live_preview_update(rebuild_outline=(self.nav_mode == "slides"))
 
     def _on_teacher_editor_text_changed(self):
         if self._loading_tab:
             return
-        self.teacher_script_content = self.teacher_editor.toPlainText()
         self.teacher_is_modified = True
         if 0 <= self.current_tab_index < len(self.tabs):
-            self.tabs[self.current_tab_index]["teacher_script_content"] = self.teacher_script_content
-            self.tabs[self.current_tab_index]["teacher_modified"] = self.teacher_is_modified
-        self._sync_current_tab_from_editor()
+            self.tabs[self.current_tab_index]["teacher_modified"] = True
         self._schedule_live_preview_update(rebuild_outline=False)
 
     def _on_teacher_editor_scroll_to_slide(self, slide_index):
@@ -8253,11 +8249,13 @@ class NumaDeckWindow(QMainWindow):
         if self._loading_tab:
             return
         self.editor_role = "student"
-        self.preview.goto_slide(slide_index)
+        is_paper = getattr(self.preview, "presentation_mode", "slide") == "paper"
+        if not is_paper:
+            self.preview.goto_slide(slide_index)
+            self._update_preview_slide_label(slide_index)
         self._sync_output_window_to_slide(slide_index)
         self._sync_teacher_preview_to_student_slide(slide_index)
         self._remember_current_file_preferences(slide_index=slide_index)
-        self._update_preview_slide_label(slide_index)
         if self.nav_mode == "slides":
             if getattr(self, "_outline_current_role", None) != "student":
                 self.build_slide_outline()
@@ -8720,7 +8718,12 @@ class NumaDeckWindow(QMainWindow):
 
     def _capture_current_slide_preference(self):
         """Capture the currently visible slide for the open file."""
-        if not self.current_filepath or self.preview.presentation_mode != "slide":
+        if (
+            not self.current_filepath
+            or self.preview.presentation_mode != "slide"
+            or self.isMinimized()
+            or not self.isActiveWindow()
+        ):
             return
         self.preview.get_current_slide(self._store_current_slide_preference)
 
